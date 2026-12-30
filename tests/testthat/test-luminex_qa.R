@@ -28,18 +28,44 @@ test_that("planted swapped wells are stated as the broken order only", {
 })
 
 test_that("missing stimulant is stated plainly; 'similar to us' is gone", {
-  expect_false(any(grepl("similar|stimulant missing|low lps", c(sm$issue, sm$detail))))
-  expect_true(has("1007", "crt > 2x lps", "crt_5.5 (il1b, il6, tnfa)"))
-  expect_true(has("1007", "il10 > 2x lps", "il10_.5 (il1b, il6, tnfa)"))
+  expect_false(any(grepl("similar|stimulant missing", c(sm$issue, sm$detail))))
+  expect_true(has("1007", "crt > lps", "crt_5.5 (il1b, il6, tnfa)"))
+  expect_true(has("1007", "il10 > lps", "il10_.5 (il1b, il6, tnfa)"))
+  expect_true(has("1007", "low lps response", "il1b, il6, tnfa (lps \u2212 us: il1b "))
   expect_false(any(grepl("swap", c(sm$detail, qa$low_dose$cytokines))))
 })
 
-test_that("inhibitor wells are tagged only above 2x LPS", {
-  expect_true(has("1023", "crt > 2x lps", "crt_6 (il1b, il6, tnfa)"))
+test_that("inhibitor wells are tagged when above LPS in at least 2 cytokines (skipping LPS below US)", {
+  expect_true(has("1023", "crt > lps", "crt_6 (il1b, il6, tnfa)"))
+  expect_false(any(grepl("2x", c(sm$issue, qa$low_dose$test))))
   cc <- qa$contrasts[qa$contrasts$lower != "us" & !is.na(qa$contrasts$diff), ]
-  expect_equal(cc$flag, cc$lower_value > 2 * cc$higher_value)
-  q <- luminex_qa(luminex_example(study = "OTR", il10 = TRUE), il10 = TRUE, inhibitor_fold = 1)
-  expect_true(any(q$summary$issue == "crt > lps"))
+  above <- cc$lower_value > cc$higher_value & !(!is.na(cc$us_value) & cc$higher_value < cc$us_value)
+  n_above <- stats::ave(as.numeric(above), cc$id_num, cc$test, FUN = sum)
+  expect_equal(cc$flag, above & n_above >= 2)
+  # one cytokine above LPS is not enough
+  d <- luminex_example(study = "OTR")
+  i <- d$id == "OTR_1010_V1_crt_6"
+  d$il6_avg_mfi[i] <- d$il6_avg_mfi[d$id == "OTR_1010_V1_lps"] * 1.2
+  expect_false(any(luminex_qa(d)$summary$participant == "1010"))
+  d$il1b_avg_mfi[i] <- d$il1b_avg_mfi[d$id == "OTR_1010_V1_lps"] * 1.2
+  q <- luminex_qa(d)
+  expect_true(any(q$summary$participant == "1010" & q$summary$issue == "crt > lps" & q$summary$detail == "crt_6 (il1b, il6)"))
+  expect_false(any(luminex_qa(d, inhibitor_cytokines = 3)$summary$participant == "1010"))
+})
+
+test_that("low lps response: lps barely above us, in any cytokine", {
+  ll <- qa$low_lps
+  med <- tapply(ll$diff, ll$analyte, stats::median, na.rm = TRUE)
+  expect_equal(ll$flag, !is.na(ll$diff) & ll$diff >= 0 & ll$diff < 0.1 * med[ll$analyte], ignore_attr = TRUE)
+  expect_equal(unique(sm$participant[sm$issue == "low lps response"]), "1007")
+  # lps below us is left to "us > lps"
+  expect_false(any(sm$participant %in% c("1044", "1045", "1046") & sm$issue == "low lps response"))
+  # one cytokine is enough
+  d <- luminex_example(study = "OTR")
+  d$tnfa_avg_mfi[d$id == "OTR_1010_V1_lps"] <- d$tnfa_avg_mfi[d$id == "OTR_1010_V1_us"] + 1
+  q <- luminex_qa(d)
+  expect_true(any(q$summary$participant == "1010" & q$summary$issue == "low lps response" & grepl("^tnfa \\(", q$summary$detail)))
+  expect_false(any(luminex_qa(d, low_lps = NULL)$summary$issue == "low lps response"))
 })
 
 test_that("data entry and missing data problems are stated plainly", {
@@ -71,7 +97,7 @@ test_that("summary states problems only: no percentages, guesses or attributions
 test_that("no unplanted participant gets a data, bench-error or dose-response row", {
   planted <- c("1003", "1007", "1011", "1015", "1019", "1023", "1035", "1039", "1043", "1044", "1045", "1046")
   serious <- sm$issue %in% c("duplicated data", "unknown condition", "missing data", "us > r848", "us > lps",
-                             "crt > 2x lps", "il10 > 2x lps", "sus dose-response")
+                             "crt > lps", "il10 > lps", "low lps response", "sus dose-response")
   got <- unique(sm$participant[serious & grepl("^[0-9]+$", sm$participant)])
   expect_setequal(got, planted)
 })
@@ -181,7 +207,7 @@ test_that("every reversal at the regular wells is in the summary; low-dose ones 
   core <- qa$contrasts[qa$contrasts$flag & qa$contrasts$tier == "core", ]
   # every flagged participant x regular check shows up under its issue label
   for (i in seq_len(nrow(core))) {
-    fam <- fhrc:::.lqa_family(core$lower[i], core$higher[i], core$fold[i])
+    fam <- fhrc:::.lqa_family(core$lower[i], core$higher[i])
     expect_true(any(sm$participant == core$id_num[i] & sm$issue == fam & grepl(core$analyte[i], sm$detail, fixed = TRUE)),
                 info = paste(core$id_num[i], core$test[i], core$analyte[i]))
   }
@@ -218,18 +244,18 @@ test_that("messy real-world values do not crash any setting (zeros, negatives, b
 })
 
 test_that("cortisol and IL-10 wells above LPS are one category each in the summary", {
-  # crt_6 well swapped with the LPS well: lands in "crt > 2x lps"
+  # crt_6 well swapped with the LPS well: lands in "crt > lps"
   d <- luminex_example(study = "OTR", il10 = TRUE)
   a <- d$id == "OTR_1012_V1_lps"; b <- d$id == "OTR_1012_V1_crt_6"
   d$id[a] <- "OTR_1012_V1_crt_6"; d$id[b] <- "OTR_1012_V1_lps"
   q <- luminex_qa(d, il10 = TRUE)
   expect_false(any(grepl("^(crt|il10)_[0-9.]+ > ", q$summary$issue)))
-  expect_true(any(q$summary$participant == "1012" & q$summary$issue == "crt > 2x lps" &
+  expect_true(any(q$summary$participant == "1012" & q$summary$issue == "crt > lps" &
                     grepl("crt_6 (", q$summary$detail, fixed = TRUE)))
   expect_false(any(grepl("[A-Z]", q$summary$issue)))      # all lower case
 })
 
-test_that("cortisol wells rising with dose (but under 2x LPS) are not tagged", {
+test_that("cortisol wells above LPS and rising with dose are tagged crt > lps", {
   d <- luminex_example(study = "OTR")
   f <- c(crt_7 = 1.1, crt_6.5 = 1.3, crt_6 = 1.6, crt_5.5 = 1.9)
   for (cnd in names(f)) for (a in c("il1b", "il6", "tnfa")) {
@@ -237,8 +263,9 @@ test_that("cortisol wells rising with dose (but under 2x LPS) are not tagged", {
     d[[col]][d$id == paste0("OTR_1010_V1_", cnd)] <- d[[col]][d$id == "OTR_1010_V1_lps"] * f[[cnd]]
   }
   q <- luminex_qa(d)
-  expect_false(any(q$summary$participant == "1010"))
-  expect_true(any(q$low_dose$participant == "1010") == FALSE)
+  expect_equal(q$summary$issue[q$summary$participant == "1010"], "crt > lps")
+  expect_equal(q$summary$detail[q$summary$participant == "1010"], "crt_6 (il1b, il6, tnfa); crt_5.5 (il1b, il6, tnfa)")
+  expect_true(all(c("crt_6.5 > lps", "crt_7 > lps") %in% q$low_dose$test[q$low_dose$participant == "1010"]))
 })
 
 test_that("highlight: ids are matched with or without study prefix and visit; unknown ids warn", {

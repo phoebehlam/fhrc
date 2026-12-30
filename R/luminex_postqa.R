@@ -27,8 +27,12 @@
 #'   \item{sus dose-response}{one dose well is more than `dip_size` below
 #'     (a dip) or above (a spike) both neighbouring doses in at least
 #'     `dip_cytokines` cytokines.}
-#'   \item{crt > 2x lps}{an inhibitor well reads more than `inhibitor_fold`
-#'     times the LPS well in at least `dip_cytokines` cytokines.}
+#'   \item{crt > lps (and il10)}{a cortisol well at crt_6 or crt_5.5 (IL-10:
+#'     il10_.5 or il10_.1) is above the LPS well in at least
+#'     `inhibitor_cytokines` cytokines (cytokines where LPS is below US are
+#'     skipped).}
+#'   \item{low lps response}{LPS minus US is below `low_lps`\% of the
+#'     sample's median LPS minus US, in any cytokine.}
 #' }
 #'
 #' **Default plan** (applied in this order):
@@ -38,9 +42,13 @@
 #'     (US treated as 0 for that participant); a single well below US: set that
 #'     well to NA;
 #'   \item a dose-response dip or spike: set that well to NA;
-#'   \item inhibitor wells above `inhibitor_fold` x LPS: set LPS to NA; if the
-#'     inhibitor wells then still rise with dose, set them to NA too.
+#'   \item crt > lps (and il10): if the inhibitor wells decrease at each dose
+#'     (crt_7 > crt_6.5 > crt_6 > crt_5.5) in at least `inhibitor_cytokines`
+#'     cytokines, set LPS to NA. Otherwise nothing is proposed, and the team
+#'     needs to decide.
 #' }
+#' A low lps response has no default plan either; the team decides whether it
+#' needs action.
 #' Before step 2, for a participant with a US problem (wells below US, or US
 #' replicates that disagree), the other US runs in the `repeats_sheet` (the
 #' original run, repeats, interassay) are tried in place of the US in this
@@ -70,7 +78,7 @@
 #' @param repeats_sheet Where to look for other US runs: a sheet name in the
 #'   same file (default `"for master"`, skipped if the file has no such sheet),
 #'   or a data frame of that sheet. `NULL` to skip.
-#' @param inhibitor_fold,dip_size,dip_cytokines As in [luminex_qa()].
+#' @param inhibitor_cytokines,low_lps,dip_size,dip_cytokines As in [luminex_qa()].
 #' @param zero_mfi A well at or below this MFI (after negatives are set to 0)
 #'   counts as about 0 (default 5).
 #' @param no_cv Set `TRUE` when the sheet has no CV columns (or they should
@@ -100,7 +108,8 @@ luminex_postqa <- function(data,
                            use_other_us = NULL,
                            keep = NULL,
                            repeats_sheet = "for master",
-                           inhibitor_fold = 2,
+                           inhibitor_cytokines = 2,
+                           low_lps = 10,
                            dip_size = 1,
                            dip_cytokines = 2,
                            zero_mfi = 5,
@@ -109,7 +118,7 @@ luminex_postqa <- function(data,
                            study = NULL,
                            visit = NULL) {
   cort <- .lqa_check_cort(cort)
-  contrasts <- luminex_contrasts(hsp60 = hsp60, r848 = r848, il10 = il10, cort = cort, inhibitor_fold = inhibitor_fold)
+  contrasts <- luminex_contrasts(hsp60 = hsp60, r848 = r848, il10 = il10, cort = cort)
   dose_series <- luminex_dose_series(il10 = il10, cort = cort)
 
   source_label <- if (is.character(data)) basename(data) else "data frame"
@@ -166,7 +175,7 @@ luminex_postqa <- function(data,
             hsp60 = hsp60, r848 = r848, il10 = il10, cort = cort, analytes = analytes,
             contrasts = contrasts, dose_series = dose_series, expected_conditions = expected_conditions,
             never_seen = never_seen, switched_off = switched_off, wells = wells, stims = stims,
-            inhibitor_fold = inhibitor_fold, dip_size = dip_size, dip_cytokines = dip_cytokines,
+            inhibitor_cytokines = inhibitor_cytokines, low_lps = low_lps, dip_size = dip_size, dip_cytokines = dip_cytokines,
             zero_mfi = zero_mfi, us_cv = us_cv, us_min = us_min, no_cv = isTRUE(no_cv), run_at = Sys.time())
 
   # ---- other US runs (the "for master" sheet: original, repeats, interassay) ----------
@@ -205,6 +214,8 @@ luminex_postqa <- function(data,
   vals <- orig[!duplicated(orig[, c("id_num", "condition", "analyte")]), , drop = FALSE]
   missing <- .lqa_missing(vals, expected_conditions, analytes, NULL)
   entry <- .lpq_entry(raw, integrity, missing, unparsed)
+  ll <- .lqa_low_lps(vals, low_lps)                    # the sample's median lps - us, per cytokine
+  S$lps_median <- if (nrow(ll)) tapply(ll$median, ll$analyte, function(z) z[1]) else NULL
 
   # ---- participants and their wells ---------------------------------------------
   people <- unique(raw[raw$round == "original", c("id_num", "num", "visit")])
@@ -413,10 +424,20 @@ print.luminex_postqa <- function(x, ...) {
         if (sum(spike) >= k) addp(p, "spike", w, an[spike], series = nm)
       }
       ref <- pmax(m[, s$reference], 0)
-      for (w in names(sort(s$doses))) {
+      core <- S$contrasts$lower[S$contrasts$tier == "core" & S$contrasts$higher == s$reference]
+      ki <- min(S$inhibitor_cytokines, length(an))
+      for (w in intersect(names(sort(s$doses)), core)) {
         x <- pmax(m[, w], 0)
-        hi <- !is.na(x) & !is.na(ref) & x > S$inhibitor_fold * ref
-        if (sum(hi) >= k) addp(p, "above_ref", w, an[hi], series = nm)
+        hi <- !is.na(x) & !is.na(ref) & x > ref & !(!is.na(us) & ref < us)
+        if (sum(hi) >= ki) addp(p, "above_ref", w, an[hi], series = nm)
+      }
+    }
+    if (!is.null(S$low_lps) && !is.null(S$lps_median) && "lps" %in% colnames(m)) {
+      ll <- .lqa_low_lps(v, S$low_lps, us_zero = if (p %in% us_ignored) p else character(0), median = S$lps_median)
+      ll <- ll[ll$flag, ]
+      if (nrow(ll)) {
+        ll <- ll[order(match(ll$analyte, an)), ]
+        addp(p, "low_lps", "lps", ll$analyte, extra = .lqa_low_lps_text(ll))
       }
     }
   }
@@ -448,9 +469,11 @@ print.luminex_postqa <- function(x, ...) {
   for (nm in unique(a$series)) {
     r <- a[a$series == nm, ]
     ref <- S$dose_series[[nm]]$reference
-    fam <- .lqa_family(sub("_.*$", "", r$well[1]), ref, S$inhibitor_fold)
+    fam <- .lqa_family(sub("_.*$", "", r$well[1]), ref)
     out[[length(out) + 1]] <- data.frame(issue = fam, detail = grouped(r$well, r$cytokines), stringsAsFactors = FALSE)
   }
+  l <- pr[pr$type == "low_lps", ]
+  if (nrow(l)) out[[length(out) + 1]] <- data.frame(issue = .lqa_low_lps_label, detail = l$extra[1], stringsAsFactors = FALSE)
   do.call(rbind, out)
 }
 
@@ -499,7 +522,8 @@ print.luminex_postqa <- function(x, ...) {
     if (!nrow(d)) break
     for (i in seq_len(nrow(d))) add(d$participant[i], "na", d$well[i], paste0(d$type[i], " at ", d$well[i], " (", d$cytokines[i], ")"))
   }
-  # 4: inhibitor wells above k x LPS -> LPS NA; if the inhibitor wells still rise with dose -> those NA too
+  # 4: crt > lps (and il10): if the inhibitor wells decrease at each dose -> LPS NA;
+  #    otherwise nothing is proposed (the team decides)
   v1 <- applied()
   pr <- .lpq_problems(v1, S, us_ignored = ign())
   a <- pr[pr$type == "above_ref", ]
@@ -507,27 +531,36 @@ print.luminex_postqa <- function(x, ...) {
     r <- a[a$participant == p, ]
     for (nm in unique(r$series)) {
       s <- S$dose_series[[nm]]
+      dec <- .lpq_decreasing(v1[v1$id_num == p, ], S, s)
+      if (length(dec) < min(S$inhibitor_cytokines, length(S$analytes))) next
       rr <- r[r$series == nm, ]
       grp <- split(rr$well, factor(rr$cytokines, levels = unique(rr$cytokines)))
-      add(p, "na", s$reference, paste(vapply(names(grp), function(cy)
-        paste0(paste(grp[[cy]], collapse = ", "), " > ", S$inhibitor_fold, "x ", s$reference, " (", cy, ")"), ""), collapse = "; "))
+      above <- paste(vapply(names(grp), function(cy)
+        paste0(paste(grp[[cy]], collapse = ", "), " > ", s$reference, " (", cy, ")"), ""), collapse = "; ")
+      add(p, "na", s$reference, paste0(above, ", but the inhibition wells decrease at each dose (",
+                                       paste(dec, collapse = ", "), ")"))
     }
   }
-  v2 <- applied()
-  k <- min(S$dip_cytokines, length(S$analytes))
-  for (p in unique(a$participant)) for (nm in unique(a$series[a$participant == p])) {
-    s <- S$dose_series[[nm]]
-    doses <- names(sort(s$doses))
-    v <- v2[v2$id_num == p, ]
-    m <- .lpq_matrix(v, S$analytes, c("us", doses))
-    us <- if (p %in% ign()) 0 * m[, "us"] else pmax(m[, "us"], 0)
-    sc <- .lpq_score(m[, doses, drop = FALSE], us)
-    up <- apply(sc, 1, function(y) { ok <- !is.na(y); if (sum(ok) < 2) return(FALSE)
-      x <- seq_along(y)[ok]; y <- y[ok]; sum((x - mean(x)) * (y - mean(y))) > 0 })
-    if (sum(up) >= k) for (w in doses)
-      add(p, "na", w, paste0(nm, " wells still rise with dose without ", s$reference, " (", paste(S$analytes[up], collapse = ", "), ")"))
-  }
   plan
+}
+
+# cytokines whose inhibitor wells (lowest to highest dose, as measured, negatives
+# set to 0) are lower at each dose than at the one before
+.lpq_decreasing <- function(v, S, s) {
+  doses <- names(sort(s$doses))
+  m <- pmax(.lpq_matrix(v, S$analytes, doses), 0)
+  ok <- apply(m, 1, function(y) { y <- y[!is.na(y)]; length(y) >= 2 && all(diff(y) < 0) })
+  S$analytes[ok]
+}
+
+# participants tagged "crt > lps" / "low lps response" that the plan leaves to
+# the team (no lps row in the default plan, and not listed by the team)
+.lpq_team_decides <- function(pr, plan) {
+  lps_done <- plan$participant[plan$set_by == "you" |
+                                 (plan$action == "na" & grepl("_lps$", plan$id))]
+  you <- unique(plan$participant[plan$set_by == "you"])
+  list(above = setdiff(unique(pr$participant[pr$type == "above_ref"]), lps_done),
+       low_lps = setdiff(unique(pr$participant[pr$type == "low_lps"]), c(you, lps_done)))
 }
 
 # the team's choices: replace the default plan for the participants they name
@@ -630,9 +663,9 @@ print.luminex_postqa <- function(x, ...) {
   series <- unique(unlist(lapply(S$dose_series, function(s) c(s$reference, names(s$doses)))))
   stim <- S$stims
   well <- pr$well
-  inh <- pr$participant[pr$type %in% c("dip", "spike", "above_ref", "us_cv") |
+  inh <- pr$participant[pr$type %in% c("dip", "spike", "above_ref", "us_cv", "low_lps") |
                           (pr$type %in% c("zero", "below_us") & well %in% series)]
-  prod <- pr$participant[pr$type == "us_cv" | (pr$type %in% c("zero", "below_us") & well %in% stim)]
+  prod <- pr$participant[pr$type %in% c("us_cv", "low_lps") | (pr$type %in% c("zero", "below_us") & well %in% stim)]
   cond <- vals$condition[match(plan$id, vals$id)]
   us_act <- plan$action %in% c("ignore us", "use other us")
   inh <- c(inh, plan$participant[us_act | (plan$action == "na" & cond %in% series)])
@@ -646,9 +679,9 @@ print.luminex_postqa <- function(x, ...) {
 .lpq_section_problems <- function(pr, S, section) {
   series <- unique(unlist(lapply(S$dose_series, function(s) c(s$reference, names(s$doses)))))
   if (section == "inhibition")
-    pr[pr$type %in% c("dip", "spike", "above_ref", "us_cv") | (pr$type %in% c("zero", "below_us") & pr$well %in% series), , drop = FALSE]
+    pr[pr$type %in% c("dip", "spike", "above_ref", "us_cv", "low_lps") | (pr$type %in% c("zero", "below_us") & pr$well %in% series), , drop = FALSE]
   else
-    pr[pr$type == "us_cv" | (pr$type %in% c("zero", "below_us") & pr$well %in% S$stims), , drop = FALSE]
+    pr[pr$type %in% c("us_cv", "low_lps") | (pr$type %in% c("zero", "below_us") & pr$well %in% S$stims), , drop = FALSE]
 }
 
 .lpq_slopes <- function(scored, S) {

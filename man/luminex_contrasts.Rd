@@ -4,13 +4,7 @@
 \alias{luminex_contrasts}
 \title{Expected stimulation / inhibition comparisons for Luminex QA}
 \usage{
-luminex_contrasts(
-  hsp60 = TRUE,
-  r848 = TRUE,
-  il10 = FALSE,
-  cort = 4,
-  inhibitor_fold = 2
-)
+luminex_contrasts(hsp60 = TRUE, r848 = TRUE, il10 = FALSE, cort = 4)
 }
 \arguments{
 \item{hsp60, r848}{Does the study have HSP60 / R848 wells? Default `TRUE`.}
@@ -20,18 +14,15 @@ luminex_contrasts(
 
 \item{cort}{Number of cortisol doses: `4` (default; crt_5.5, crt_6, crt_6.5,
 crt_7) or `3` (crt_5.5, crt_6, crt_6.5).}
-
-\item{inhibitor_fold}{An inhibitor well is flagged when it reads more than
-this many times the LPS well. Default 2.}
 }
 \value{
-A data frame with columns `higher`, `lower`, `tier`, `fold`, `test`.
+A data frame with columns `higher`, `lower`, `tier`, `test`.
 }
 \description{
 Each row is one check: within a participant, the `higher` well should have
 more cytokine than the `lower` well. A stimulated well is flagged when US
-reads higher; an inhibitor well (cortisol, IL-10) is flagged only when it
-reads more than `inhibitor_fold` times the LPS well (column `fold`).
+reads higher; an inhibitor well (cortisol, IL-10) is flagged when it reads
+above the LPS well (see `inhibitor_cytokines` in [luminex_qa()]).
 `tier = "sensitive"` marks the low-dose checks (crt_6.5,
 crt_7, the lowest IL-10 dose), where noise alone often produces small
 reversals; these are kept out of the summary and listed separately

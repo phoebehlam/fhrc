@@ -106,7 +106,6 @@ file_issues <- c("set-up", "unreadable id", "duplicated data", "unknown conditio
 dose_label <- "sus dose-response"
 pr <- qa$plates
 if (is.null(pr) || !is.data.frame(pr)) pr <- data.frame()
-inhib_fold <- unique(S$contrasts$fold[S$contrasts$lower != "us"])
 tagged_ids <- unique(sm$participant[is_pid & !sm$issue %in% file_issues])
 tagged_ids <- tagged_ids[order(idnum(tagged_ids), tagged_ids)]
 ld <- qa$low_dose
@@ -221,7 +220,18 @@ if (is.null(issues)) none("none found.") else tbl(issues[order(issues$excel_row)
 
 # stimulation & inhibition order
 
-stimulated wells should have more cytokines than us. similarly, `r if ("il10" %in% names(S$dose_series)) "cortisol and il-10 wells" else "cortisol wells"` should have less than lps alone; `r if ("il10" %in% names(S$dose_series)) "one of these wells" else "a cortisol well"` is counted only when it is more than `r paste(inhib_fold, collapse = "/")`x the lps well. the table below counts participants not conforming to these two patterns.
+```{r order_text, results = "asis"}
+has_il10 <- "il10" %in% names(S$dose_series)
+core_inh <- S$contrasts$lower[S$contrasts$tier == "core" & S$contrasts$lower != "us"]
+crt_core <- rev(grep("^crt", core_inh, value = TRUE)); il_core <- grep("^il10", core_inh, value = TRUE)
+k_inh <- min(if (is.null(S$inhibitor_cytokines)) 2 else S$inhibitor_cytokines, length(an))
+cat(sprintf("<p>stimulated wells should have more cytokines than us. similarly, %s should have less than lps; a cortisol well at %s%s is tagged when it is above the lps well in at least %d cytokine%s.%s</p>\n",
+            if (has_il10) "cortisol and il-10 wells" else "cortisol wells",
+            paste(crt_core, collapse = " or "),
+            if (length(il_core)) paste0(" (", paste(il_core, collapse = " or "), ")") else "",
+            k_inh, if (k_inh == 1) "" else "s",
+            if (is.null(S$low_lps)) "" else sprintf(" finally, we also screen for lps well that has minimal increase above us in a cytokine (lps &minus; us below %s%% of the sample's median for that cytokine).", S$low_lps)))
+```
 
 ```{r counts, results = "asis"}
 cmp <- qa$contrasts
@@ -234,6 +244,12 @@ if (!nrow(cmp)) none("none found.") else {
                   as.data.frame(ct, check.names = FALSE), `any cytokine` = any_n,
                   note = ifelse(S$contrasts$tier == "sensitive", "can typically ignore", ""),
                   check.names = FALSE, stringsAsFactors = FALSE)
+  ll <- qa$low_lps
+  if (!is.null(ll) && nrow(ll)) {
+    lr <- data.frame(check = "low lps response", as.data.frame(t(sapply(an, function(a) sum(ll$flag[ll$analyte == a]))), check.names = FALSE),
+                     `any cytokine` = length(unique(ll$id_num[ll$flag])), note = "", check.names = FALSE, stringsAsFactors = FALSE)
+    d <- rbind(d, lr)
+  }
   tbl(d)
 }
 ```

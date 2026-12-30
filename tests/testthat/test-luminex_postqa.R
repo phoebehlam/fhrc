@@ -11,7 +11,7 @@ plan_has <- function(plan, p, action, well = NULL) {
 test_that("default plan handles each planted problem, and nobody else", {
   pl <- qa$plan
   expect_true(plan_has(pl, "1003", "ignore us"))            # US/R848 swapped: several wells below US
-  expect_true(plan_has(pl, "1007", "na", "lps"))            # LPS not added: cortisol wells > 2x LPS
+  expect_true(plan_has(pl, "1007", "na", "lps"))            # LPS not added: cortisol wells > LPS, decreasing at each dose
   expect_true(plan_has(pl, "1023", "na", "lps"))
   expect_true(plan_has(pl, "1039", "na", "crt_6.5"))        # dip
   for (p in c("1044", "1045", "1046")) {                    # US and LPS swapped
@@ -22,6 +22,42 @@ test_that("default plan handles each planted problem, and nobody else", {
   expect_setequal(unique(pl$action), c("ignore us", "na"))
   expect_true(all(pl$set_by == "default"))
   expect_equal(nrow(qa$problems_after), 0)
+})
+
+test_that("crt > lps: lps na only when the cortisol wells decrease at each dose; otherwise the team decides", {
+  pr <- qa$problems
+  expect_setequal(unique(pr$participant[pr$type == "above_ref"]), c("1007", "1023"))
+  expect_true(all(pr$well[pr$type == "above_ref"] %in% c("crt_6", "crt_5.5")))   # main doses only
+  il <- fhrc:::.lpq_issue_lines(pr[pr$participant == "1023", ], qa$settings)
+  expect_equal(il$detail[il$issue == "crt > lps"], "crt_6, crt_5.5 (il1b, il6, tnfa)")
+  why <- qa$plan$why[qa$plan$participant == "1023"]
+  expect_equal(why, "crt_6, crt_5.5 > lps (il1b, il6, tnfa), but the inhibition wells decrease at each dose (il1b, il6, tnfa)")
+  # 1007: lps barely above us is its own tag; no default plan of its own
+  expect_true(any(pr$participant == "1007" & pr$type == "low_lps"))
+  expect_true("1007" %in% qa$tagged_production)
+  # cortisol wells above lps but not decreasing at each dose: nothing proposed, the team decides
+  d2 <- d
+  f <- c(crt_7 = 1.3, crt_6.5 = 1.1, crt_6 = 1.25, crt_5.5 = 1.2)
+  for (cnd in names(f)) for (a in c("il1b", "il6", "tnfa")) {
+    col <- paste0(a, "_avg_mfi")
+    d2[[col]][d2$id == paste0("MHS_1010_V1_", cnd)] <- d2[[col]][d2$id == "MHS_1010_V1_lps"] * f[[cnd]]
+  }
+  q <- luminex_postqa(d2)
+  expect_true("1010" %in% q$tagged)
+  expect_false(any(q$plan$participant == "1010"))
+  td <- fhrc:::.lpq_team_decides(q$problems, q$plan)
+  expect_true("1010" %in% td$above)
+  expect_false(any(c("1007", "1023") %in% td$above))
+  # listing the participant is the team's decision
+  q <- luminex_postqa(d2, keep = "1010")
+  expect_false("1010" %in% fhrc:::.lpq_team_decides(q$problems, q$plan)$above)
+  # strictly decreasing in 2 of 3 cytokines is enough
+  d3 <- d
+  for (cnd in names(f)) d3$il1b_avg_mfi[d3$id == paste0("MHS_1023_V1_", cnd)] <-
+    d3$il1b_avg_mfi[d3$id == "MHS_1023_V1_lps"] * f[[cnd]] * 3
+  q <- luminex_postqa(d3)
+  expect_true(plan_has(q$plan, "1023", "na", "lps"))
+  expect_match(q$plan$why[q$plan$participant == "1023"], "decrease at each dose \\(il6, tnfa\\)$")
 })
 
 test_that("missing & data entry is one compact row per participant", {

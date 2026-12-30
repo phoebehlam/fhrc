@@ -18,7 +18,8 @@ luminex_qa(
   measure = "avg_mfi",
   cv_threshold = 10,
   tolerance = 0,
-  inhibitor_fold = 2,
+  inhibitor_cytokines = 2,
+  low_lps = 10,
   dip_size = 1,
   dip_cytokines = 2,
   plate_run = 3,
@@ -65,8 +66,13 @@ high CV in the flag details (default 10).}
 higher well is more than `tolerance`\% below the other. Default 0 (any
 reversal), matching the original script.}
 
-\item{inhibitor_fold}{A cortisol or IL-10 well is flagged only when it reads
-more than this many times the LPS well (default 2).}
+\item{inhibitor_cytokines}{A cortisol or IL-10 well is tagged when it reads
+above the LPS well in at least this many cytokines (default 2). Cytokines
+where LPS is below US are skipped (that is "us > lps").}
+
+\item{low_lps}{"low lps response": the LPS well is tagged when LPS minus US
+is below this percent of the sample's median LPS minus US, in any
+cytokine (default 10). `NULL` to skip.}
 
 \item{dip_size}{In the dose-response check (values as ln(MFI + 1)), a well
 is listed as a dip or spike when it is more than this many units below or

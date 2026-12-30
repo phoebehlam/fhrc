@@ -10,8 +10,8 @@
 #'
 #' Each row is one check: within a participant, the `higher` well should have
 #' more cytokine than the `lower` well. A stimulated well is flagged when US
-#' reads higher; an inhibitor well (cortisol, IL-10) is flagged only when it
-#' reads more than `inhibitor_fold` times the LPS well (column `fold`).
+#' reads higher; an inhibitor well (cortisol, IL-10) is flagged when it reads
+#' above the LPS well (see `inhibitor_cytokines` in [luminex_qa()]).
 #' `tier = "sensitive"` marks the low-dose checks (crt_6.5,
 #' crt_7, the lowest IL-10 dose), where noise alone often produces small
 #' reversals; these are kept out of the summary and listed separately
@@ -25,14 +25,12 @@
 #'   `il10_.5`)? Default `FALSE`.
 #' @param cort Number of cortisol doses: `4` (default; crt_5.5, crt_6, crt_6.5,
 #'   crt_7) or `3` (crt_5.5, crt_6, crt_6.5).
-#' @param inhibitor_fold An inhibitor well is flagged when it reads more than
-#'   this many times the LPS well. Default 2.
-#' @return A data frame with columns `higher`, `lower`, `tier`, `fold`, `test`.
+#' @return A data frame with columns `higher`, `lower`, `tier`, `test`.
 #' @examples
 #' luminex_contrasts()
 #' luminex_contrasts(il10 = TRUE)
 #' @export
-luminex_contrasts <- function(hsp60 = TRUE, r848 = TRUE, il10 = FALSE, cort = 4, inhibitor_fold = 2) {
+luminex_contrasts <- function(hsp60 = TRUE, r848 = TRUE, il10 = FALSE, cort = 4) {
   cort <- .lqa_check_cort(cort)
   out <- data.frame(
     higher = c("hsp60", "r848", "lps", "lps",     "lps",   "lps",       "lps"),
@@ -48,15 +46,42 @@ luminex_contrasts <- function(hsp60 = TRUE, r848 = TRUE, il10 = FALSE, cort = 4,
       higher = "lps", lower = c("il10_.5", "il10_.1", "il10_.02"),
       tier = c("core", "core", "sensitive"), stringsAsFactors = FALSE))
   }
-  out$fold <- ifelse(out$lower == "us", 1, inhibitor_fold)
-  out$test <- .lqa_test_label(out$lower, out$higher, out$fold)
+  out$test <- .lqa_test_label(out$lower, out$higher)
   rownames(out) <- NULL
   out
 }
 
-# "us > lps", "crt_5.5 > 2x lps"
-.lqa_test_label <- function(lower, higher, fold = 1) {
-  paste0(lower, " > ", ifelse(fold == 1, "", paste0(format(fold, trim = TRUE), "x ")), higher)
+# "us > lps", "crt_5.5 > lps"
+.lqa_test_label <- function(lower, higher) paste0(lower, " > ", higher)
+
+# label for an lps well that is barely above us
+.lqa_low_lps_label <- "low lps response"
+
+# lps - us per participant and cytokine (negatives set to 0 first), and the
+# sample's median of it; `flag` when lps is at or above us but lps - us is
+# below `pct`% of that median. Participants with lps below us are left to "us > lps".
+.lqa_low_lps <- function(vals, pct = 10, us_zero = character(0), median = NULL) {
+  empty <- data.frame(id_num = character(0), analyte = character(0), lps = numeric(0), us = numeric(0),
+                      diff = numeric(0), median = numeric(0), flag = logical(0), stringsAsFactors = FALSE)
+  if (is.null(pct) || is.na(pct) || !all(c("lps", "us") %in% vals$condition)) return(empty)
+  key <- paste(vals$id_num, vals$condition, vals$analyte)
+  g <- unique(vals[, c("id_num", "analyte")])
+  lps <- pmax(vals$value[match(paste(g$id_num, "lps", g$analyte), key)], 0)
+  us <- pmax(vals$value[match(paste(g$id_num, "us", g$analyte), key)], 0)
+  us[g$id_num %in% us_zero] <- 0
+  d <- data.frame(id_num = g$id_num, analyte = g$analyte, lps = lps, us = us, diff = lps - us,
+                  stringsAsFactors = FALSE)
+  if (is.null(median)) median <- tapply(d$diff, d$analyte, stats::median, na.rm = TRUE)
+  d$median <- as.numeric(median[d$analyte])
+  d$flag <- !is.na(d$diff) & !is.na(d$median) & d$diff >= 0 & d$diff < pct / 100 * d$median
+  d
+}
+
+# "il1b, il6 (lps \u2212 us: il1b 6, il6 41; sample median: il1b 212, il6 3,690)"
+.lqa_low_lps_text <- function(d) {
+  n <- function(x) format(round(x), big.mark = ",", trim = TRUE)
+  paste0(paste(d$analyte, collapse = ", "), " (lps \u2212 us: ", paste(d$analyte, n(d$diff), collapse = ", "),
+         "; sample median: ", paste(d$analyte, n(d$median), collapse = ", "), ")")
 }
 
 
@@ -129,8 +154,12 @@ luminex_dose_series <- function(il10 = FALSE, cort = 4) {
 #' @param tolerance Percent. A comparison is flagged only when the expected
 #'   higher well is more than `tolerance`\% below the other. Default 0 (any
 #'   reversal), matching the original script.
-#' @param inhibitor_fold A cortisol or IL-10 well is flagged only when it reads
-#'   more than this many times the LPS well (default 2).
+#' @param inhibitor_cytokines A cortisol or IL-10 well is tagged when it reads
+#'   above the LPS well in at least this many cytokines (default 2). Cytokines
+#'   where LPS is below US are skipped (that is "us > lps").
+#' @param low_lps "low lps response": the LPS well is tagged when LPS minus US
+#'   is below this percent of the sample's median LPS minus US, in any
+#'   cytokine (default 10). `NULL` to skip.
 #' @param dip_size In the dose-response check (values as ln(MFI + 1)), a well
 #'   is listed as a dip or spike when it is more than this many units below or
 #'   above BOTH neighbouring doses (default 1, i.e. under about 37\% / over
@@ -175,7 +204,8 @@ luminex_qa <- function(data,
                        measure = "avg_mfi",
                        cv_threshold = 10,
                        tolerance = 0,
-                       inhibitor_fold = 2,
+                       inhibitor_cytokines = 2,
+                       low_lps = 10,
                        dip_size = 1,
                        dip_cytokines = 2,
                        plate_run = 3,
@@ -190,10 +220,9 @@ luminex_qa <- function(data,
                        visit = NULL) {
 
   cort <- .lqa_check_cort(cort)
-  if (is.null(contrasts)) contrasts <- luminex_contrasts(hsp60 = hsp60, r848 = r848, il10 = il10, cort = cort,
-                                                         inhibitor_fold = inhibitor_fold)
-  if (!"fold" %in% names(contrasts)) contrasts$fold <- 1
-  if (!"test" %in% names(contrasts)) contrasts$test <- .lqa_test_label(contrasts$lower, contrasts$higher, contrasts$fold)
+  if (is.null(contrasts)) contrasts <- luminex_contrasts(hsp60 = hsp60, r848 = r848, il10 = il10, cort = cort)
+  if (!"tier" %in% names(contrasts)) contrasts$tier <- "core"
+  if (!"test" %in% names(contrasts)) contrasts$test <- .lqa_test_label(contrasts$lower, contrasts$higher)
   if (is.null(dose_series)) dose_series <- luminex_dose_series(il10 = il10, cort = cort)
 
   source_label <- if (is.character(data)) basename(data) else "data frame"
@@ -266,7 +295,10 @@ luminex_qa <- function(data,
   # one value per participant x condition x analyte (first original row)
   vals <- orig[!duplicated(orig[, c("id_num", "condition", "analyte")]), , drop = FALSE]
   missing <- .lqa_missing(vals, expected_conditions, analytes, expected_ids)
-  cmp <- .lqa_contrasts(vals, contrasts, tolerance, cv_threshold, extra)
+  cmp <- .lqa_contrasts(vals, contrasts, tolerance, cv_threshold, extra, inhibitor_cytokines)
+  low_lps_tab <- .lqa_low_lps(vals, low_lps)
+  pl0 <- unique(vals[, c("id_num", "plate")]); pl0 <- pl0[!duplicated(pl0$id_num), ]
+  low_lps_tab$plate <- pl0$plate[match(low_lps_tab$id_num, pl0$id_num)]
   dose_all <- .lqa_dose(vals, dose_series, dip_size, dip_cytokines)
   dose <- dose_all$summary
 
@@ -274,7 +306,8 @@ luminex_qa <- function(data,
     settings = list(source = source_label, sheet = sheet, study = study, visit = visit,
                     hsp60 = hsp60, r848 = r848, il10 = il10, cort = cort,
                     analytes = analytes, measure = measure, cv_threshold = cv_threshold,
-                    tolerance = tolerance, inhibitor_fold = inhibitor_fold, dip_size = dip_size,
+                    tolerance = tolerance, inhibitor_cytokines = inhibitor_cytokines, low_lps = low_lps,
+                    dip_size = dip_size,
                     dip_cytokines = dip_cytokines, plate_run = plate_run,
                     contrasts = contrasts, dose_series = dose_series,
                     expected_conditions = expected_conditions, never_seen = never_seen,
@@ -286,7 +319,7 @@ luminex_qa <- function(data,
                   plates = length(unique(stats::na.omit(raw$plate))), extra_rows = nrow(extra)),
     data = raw, long = orig, values = vals, extra_rows = extra,
     integrity = integrity, missing = missing,
-    contrasts = cmp, dose = dose, dose_points = dose_all$points, dose_issues = .lqa_dose_issues(dose)
+    contrasts = cmp, low_lps = low_lps_tab, dose = dose, dose_points = dose_all$points, dose_issues = .lqa_dose_issues(dose)
   )
   out$summary <- .lqa_summary(out)
   out$low_dose <- .lqa_low_dose(out)
@@ -437,7 +470,7 @@ print.luminex_qa <- function(x, ...) {
 # numeric part of a participant key ("1003" or "1003_V2") for sorting
 .lqa_idnum <- function(x) suppressWarnings(as.numeric(sub("_.*$", "", x)))
 
-.lqa_contrasts <- function(vals, contrasts, tolerance, cv_threshold, extra) {
+.lqa_contrasts <- function(vals, contrasts, tolerance, cv_threshold, extra, inhibitor_cytokines = 2) {
   if (!nrow(contrasts)) return(data.frame())
   key <- paste(vals$id_num, vals$condition, vals$analyte)
   rep_key <- unique(paste(extra$id_num, extra$condition))
@@ -449,10 +482,11 @@ print.luminex_qa <- function(x, ...) {
     for (a in unique(vals$analyte)) {
       hi <- vals[match(paste(people$id_num, ct$higher, a), key), ]
       lo <- vals[match(paste(people$id_num, ct$lower, a), key), ]
+      us <- vals$value[match(paste(people$id_num, "us", a), key)]
       res[[length(res) + 1]] <- data.frame(
         id_num = people$id_num, plate = people$plate, analyte = a,
-        test = ct$test, higher = ct$higher, lower = ct$lower, tier = ct$tier, fold = ct$fold,
-        higher_value = hi$value, lower_value = lo$value,
+        test = ct$test, higher = ct$higher, lower = ct$lower, tier = ct$tier,
+        higher_value = hi$value, lower_value = lo$value, us_value = us,
         higher_cv = hi$cv, lower_cv = lo$cv, stringsAsFactors = FALSE)
     }
   }
@@ -460,7 +494,14 @@ print.luminex_qa <- function(x, ...) {
   d$diff <- d$higher_value - d$lower_value
   d$ratio <- d$higher_value / d$lower_value
   d$reversal_pct <- ifelse(d$diff < 0, 100 * (d$lower_value - d$higher_value) / d$lower_value, 0)
-  d$flag <- !is.na(d$diff) & d$higher_value * d$fold < d$lower_value * (1 - tolerance / 100)
+  d$flag <- !is.na(d$diff) & d$higher_value < d$lower_value * (1 - tolerance / 100)
+  # inhibitor wells (cortisol, IL-10 vs LPS): skip cytokines where LPS is below US
+  # ("us > lps"), and tag only when the well is above LPS in enough cytokines
+  inh <- d$lower != "us"
+  d$flag[inh & !is.na(d$us_value) & d$higher_value < d$us_value] <- FALSE
+  need <- min(inhibitor_cytokines, length(unique(vals$analyte)))
+  n_cyt <- stats::ave(as.numeric(d$flag), d$id_num, d$test, FUN = sum)
+  d$flag[inh & n_cyt < need] <- FALSE
   noise <- pmax(d$higher_cv, d$lower_cv, na.rm = TRUE)
   d$within_noise <- d$flag & !is.na(noise) & d$reversal_pct <= noise
   d$high_cv <- (!is.na(d$higher_cv) & d$higher_cv > cv_threshold) |
@@ -555,9 +596,9 @@ print.luminex_qa <- function(x, ...) {
 }
 
 # issue label for a comparison: "us > hsp60" stays as is; inhibitor wells are
-# grouped by inhibitor, e.g. crt_5.5 > 2x lps -> "crt > 2x lps", il10_.1 > 2x lps -> "il10 > 2x lps"
-.lqa_family <- function(lower, higher, fold = 1) {
-  .lqa_test_label(ifelse(lower == "us", lower, sub("_.*$", "", lower)), higher, fold)
+# grouped by inhibitor, e.g. crt_5.5 > lps -> "crt > lps", il10_.1 > lps -> "il10 > lps"
+.lqa_family <- function(lower, higher) {
+  .lqa_test_label(ifelse(lower == "us", lower, sub("_.*$", "", lower)), higher)
 }
 
 # issues that are about the data file rather than the measured values
@@ -621,13 +662,17 @@ print.luminex_qa <- function(x, ...) {
   # -- comparisons at the regular wells (low-dose wells are listed separately) --
   cc <- x$contrasts
   bp_id <- character(0); bp_txt <- character(0); bp_issue <- character(0)
+  # inhibitor wells listed from the lowest dose up (crt_6 before crt_5.5), as in the dose-response
+  fam_all <- .lqa_family(S$contrasts$lower, S$contrasts$higher)
+  tests_ord <- S$contrasts$test[order(match(fam_all, unique(fam_all)),
+                                      ifelse(S$contrasts$lower == "us", 1, -1) * seq_along(fam_all))]
   if (nrow(cc) && any(!is.na(cc$diff))) {
     f <- cc[cc$flag & cc$tier == "core", ]
     for (p in unique(f$id_num)) {
       fp <- f[f$id_num == p, ]
-      for (tt in intersect(S$contrasts$test, fp$test)) {
+      for (tt in intersect(tests_ord, fp$test)) {
         r <- fp[fp$test == tt, ]
-        fam <- .lqa_family(r$lower[1], r$higher[1], r$fold[1])
+        fam <- .lqa_family(r$lower[1], r$higher[1])
         cyt <- paste(r$analyte, collapse = ", ")
         bp_id <- c(bp_id, p); bp_issue <- c(bp_issue, fam)
         bp_txt <- c(bp_txt, if (r$lower[1] == "us") cyt else paste0(r$lower[1], " (", cyt, ")"))
@@ -635,6 +680,17 @@ print.luminex_qa <- function(x, ...) {
     }
   }
   add_joined(bp_id, bp_txt, bp_issue)
+
+  # -- lps barely above us -----------------------------------------------------
+  ll <- x$low_lps
+  if (!is.null(ll) && nrow(ll) && any(ll$flag)) {
+    ll <- ll[ll$flag, ]
+    for (p in unique(ll$id_num)) {
+      r <- ll[ll$id_num == p, ]
+      r <- r[order(match(r$analyte, S$analytes)), ]
+      add(p, .lqa_low_lps_label, .lqa_low_lps_text(r), plate_of(p))
+    }
+  }
 
   # -- dose response: dips and spikes ------------------------------------------
   di <- x$dose_issues
@@ -655,10 +711,11 @@ print.luminex_qa <- function(x, ...) {
 # luminex_contrasts() (us > hsp60, us > r848, us > lps, crt, il10), then dose-response
 .lqa_issue_rank <- function(issue, S) {
   first <- c("set-up", "unreadable id", "different study prefix", "duplicated data", "unknown condition", "missing data")
-  fam <- unique(.lqa_family(S$contrasts$lower, S$contrasts$higher, S$contrasts$fold))
+  fam <- unique(.lqa_family(S$contrasts$lower, S$contrasts$higher))
   r <- ifelse(issue %in% first, match(issue, first),
               ifelse(issue %in% fam, 20 + match(issue, fam),
-                     ifelse(issue == .lqa_dose_label, 100, 50)))
+                     ifelse(issue == .lqa_low_lps_label, 90,
+                            ifelse(issue == .lqa_dose_label, 100, 50))))
   as.numeric(r)
 }
 

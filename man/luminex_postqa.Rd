@@ -17,7 +17,8 @@ luminex_postqa(
   use_other_us = NULL,
   keep = NULL,
   repeats_sheet = "for master",
-  inhibitor_fold = 2,
+  inhibitor_cytokines = 2,
+  low_lps = 10,
   dip_size = 1,
   dip_cytokines = 2,
   zero_mfi = 5,
@@ -57,7 +58,7 @@ participant and the sheet's row number (`c("1066_V1" = 169)`: that run).}
 same file (default `"for master"`, skipped if the file has no such sheet),
 or a data frame of that sheet. `NULL` to skip.}
 
-\item{inhibitor_fold, dip_size, dip_cytokines}{As in [luminex_qa()].}
+\item{inhibitor_cytokines, low_lps, dip_size, dip_cytokines}{As in [luminex_qa()].}
 
 \item{zero_mfi}{A well at or below this MFI (after negatives are set to 0)
 counts as about 0 (default 5).}
@@ -93,8 +94,12 @@ as scored:
   \item{sus dose-response}{one dose well is more than `dip_size` below
     (a dip) or above (a spike) both neighbouring doses in at least
     `dip_cytokines` cytokines.}
-  \item{crt > 2x lps}{an inhibitor well reads more than `inhibitor_fold`
-    times the LPS well in at least `dip_cytokines` cytokines.}
+  \item{crt > lps (and il10)}{a cortisol well at crt_6 or crt_5.5 (IL-10:
+    il10_.5 or il10_.1) is above the LPS well in at least
+    `inhibitor_cytokines` cytokines (cytokines where LPS is below US are
+    skipped).}
+  \item{low lps response}{LPS minus US is below `low_lps`\% of the
+    sample's median LPS minus US, in any cytokine.}
 }
 
 **Default plan** (applied in this order):
@@ -104,9 +109,13 @@ as scored:
     (US treated as 0 for that participant); a single well below US: set that
     well to NA;
   \item a dose-response dip or spike: set that well to NA;
-  \item inhibitor wells above `inhibitor_fold` x LPS: set LPS to NA; if the
-    inhibitor wells then still rise with dose, set them to NA too.
+  \item crt > lps (and il10): if the inhibitor wells decrease at each dose
+    (crt_7 > crt_6.5 > crt_6 > crt_5.5) in at least `inhibitor_cytokines`
+    cytokines, set LPS to NA. Otherwise nothing is proposed, and the team
+    needs to decide.
 }
+A low lps response has no default plan either; the team decides whether it
+needs action.
 Before step 2, for a participant with a US problem (wells below US, or US
 replicates that disagree), the other US runs in the `repeats_sheet` (the
 original run, repeats, interassay) are tried in place of the US in this

@@ -53,7 +53,7 @@ Planted problems (participant id numbers):
   \item{1011}{crt_6 well missing}
   \item{1015}{hsp60 row entered twice}
   \item{1019}{lps typed as "lsp"}
-  \item{1023}{LPS-only well reads low, so the cortisol wells read more than 2x LPS}
+  \item{1023}{LPS-only well reads low, so the cortisol wells read above LPS}
   \item{1027}{small IL-1b reversal (hsp60 slightly below US), within noise}
   \item{1035}{TNF-a value missing for the r848 well}
   \item{1039}{crt_6.5 well reads far too low (a dip in the cortisol curve)}

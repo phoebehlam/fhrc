@@ -251,13 +251,18 @@ panel_head <- function(p, v) {
   pl <- unique(short_plate(stats::na.omit(v$plate))); pl <- pl[nzchar(trimws(pl))]
   if (length(pl)) cat(sprintf("<p class='note'>plate: %s</p>\n", esc(paste(pl, collapse = "; "))))
   il <- fhrc:::.lpq_issue_lines(qa$problems[qa$problems$participant == p, ], S)
+  decide <- p %in% unlist(team_decides)
+  pt <- if (any(plan$participant == p)) plan_text(plan[plan$participant == p, ]) else ""
+  pt <- if (!nzchar(pt)) { if (decide) "nothing proposed, require team's decision" else "nothing to change" } else
+    if (decide) paste0(pt, "; otherwise nothing proposed, require team's decision") else pt
   items <- c(if (nrow(il)) paste0("<li><b>", esc(il$issue), ":</b> ", esc(il$detail), "</li>"),
-             paste0("<li><b>plan:</b> ", esc(if (any(plan$participant == p)) plan_text(plan[plan$participant == p, ]) else "nothing to change"), "</li>"))
+             paste0("<li><b>plan:</b> ", esc(pt), "</li>"))
   cat("<ul>", paste(items, collapse = ""), "</ul>\n", sep = "")
 }
 ```
 
 ```{r tagged, results = "asis", fig.width = 10, fig.height = 3.6}
+team_decides <- fhrc:::.lpq_team_decides(qa$problems, plan)
 ids <- qa$tagged
 if (!length(ids)) none("none found.") else
   cat("<p class='note'>top row graphs are as measured, whereas second row graphs are with us subtracted, negative values imputed to 0, and then +1 and natural log transformed. when cytokine production (lps, r848, hsp60) is affected, a third row graph shows each stimulant's standardized composite as in scoring: the second row values z-scored within each stimulant and cytokine across all participants, then averaged across cytokines. in each, the colored line is with the plan, and the grey line is without the plan.</p>\n")
@@ -275,8 +280,16 @@ for (p in ids) {
 # plan summary
 
 ```{r plan, results = "asis"}
+and_list <- function(x) if (length(x) <= 1) x else paste0(paste(x[-length(x)], collapse = ", "), " and ", x[length(x)])
+decide_note <- c(
+  if (length(team_decides$above)) sprintf("%s %s no default plan for %s: the inhibition wells do not decrease at each dose, so the team needs to decide (i.e., do not ignore).",
+                                          and_list(team_decides$above), if (length(team_decides$above) == 1) "has" else "have",
+                                          paste(unique(fhrc:::.lqa_family(sub("_.*$", "", qa$problems$well[qa$problems$type == "above_ref" & qa$problems$participant %in% team_decides$above]), "lps")), collapse = " / ")),
+  if (length(team_decides$low_lps)) sprintf("low lps response (%s) %sdoes not have a default plan, but the team can decide whether or not it requires action.",
+                                            and_list(team_decides$low_lps), if (length(team_decides$above)) "also " else ""))
 if (!nrow(plan)) {
-  none("nothing to change.")
+  none(if (length(decide_note)) "no default changes." else "nothing to change.")
+  if (length(decide_note)) cat("<p>", esc(paste(decide_note, collapse = " ")), "</p>\n", sep = "")
 } else {
   d <- data.frame(
     participant = plan$participant,
@@ -285,6 +298,7 @@ if (!nrow(plan)) {
                   ifelse(plan$action == "use other us", paste0(short_id(plan$id), " from ", S$repeats_sheet, " row ", plan$from_row), short_id(plan$id))),
     `set by` = plan$set_by, why = plan$why, check.names = FALSE, stringsAsFactors = FALSE)
   tbl(d)
+  if (length(decide_note)) cat("<p>", esc(paste(decide_note, collapse = " ")), "</p>\n", sep = "")
   if (any(plan$action == "use other us"))
     cat(sprintf("<p class='note'><b>use other us</b>: another run of the us well in the '%s' sheet removes the us problems, so its values are used instead (only proposed by default when it does).</p>\n", esc(S$repeats_sheet)))
   cat("<p class='note'>to change a participant's plan, run again listing them in <code>na</code>, <code>ignore_us</code>, <code>use_other_us</code> or <code>keep</code>. what you list replaces the default for that participant.</p>\n")
@@ -300,15 +314,23 @@ if (!is.null(S$export_file)) {
 
 ```{r rules, results = "asis"}
 k <- min(S$dip_cytokines, length(an))
-fold_lab <- paste0(S$inhibitor_fold, "x")
+ki <- min(S$inhibitor_cytokines, length(an))
+core_inh <- S$contrasts$lower[S$contrasts$tier == "core" & S$contrasts$lower != "us"]
+crt_core <- rev(grep("^crt", core_inh, value = TRUE)); il_core <- grep("^il10", core_inh, value = TRUE)
+crt_doses <- names(sort(S$dose_series$cortisol$doses))
 rules <- c(
   sprintf("<b>sus 0</b>: a well comes out as 0 after scoring in at least %d cytokines, either because it is about 0 as measured (%s MFI or less) or because it is below US.", k, S$zero_mfi),
   if (isTRUE(S$no_cv)) "<b>non-zero us large cv</b>: not checked, because no_cv is on." else
     sprintf("<b>non-zero us large cv</b>: the US replicates' CV is above %s%% in a cytokine where US is at least %s MFI (low US values often have large CVs and are not counted).", S$us_cv, S$us_min),
   sprintf("<b>sus dose-response</b>: one dose well is more than %s below (dip) or above (spike) both neighbouring doses on the ln scale, in at least %d cytokines.", S$dip_size, k),
   "<b>line slope</b>: the slope scores before and after plan are just lm, not the extracted slopes from mlm models.",
-  sprintf("<b>crt &gt; %s lps</b> (and il10): an inhibitor well reads more than %s the LPS well in at least %d cytokines.", fold_lab, fold_lab, k),
-  sprintf("<b>Default plan</b>: a well about 0 as measured is set to NA; for a US problem, another US run from the '%s' sheet is used if it removes the US problems, otherwise US is ignored (two or more wells below US, or a non-zero US with a large CV) or the one well below US is set to NA; a dose-response dip or spike is set to NA; inhibitor wells above %s LPS set LPS to NA, and if they still rise with dose they are set to NA too.",
-          if (is.null(S$repeats_sheet)) "for master" else S$repeats_sheet, fold_lab))
+  sprintf("<b>crt &gt; lps</b>%s: a cortisol well at %s%s is above the lps well in at least %d cytokines.",
+          if (length(il_core)) " (and il10)" else "", paste(crt_core, collapse = " or "),
+          if (length(il_core)) paste0(" (", paste(il_core, collapse = " or "), ")") else "", ki),
+  if (!is.null(S$low_lps)) sprintf("<b>low lps response</b>: an lps well that has minimal increase above us in a cytokine (lps &minus; us below %s%% of the sample's median for that cytokine).", S$low_lps),
+  sprintf("<b>Default plan</b>: a well about 0 as measured is set to NA; for a US problem, another US run from the '%s' sheet is used if it removes the US problems, otherwise US is ignored (two or more wells below US, or a non-zero US with a large CV) or the one well below US is set to NA; a dose-response dip or spike is set to NA.",
+          if (is.null(S$repeats_sheet)) "for master" else S$repeats_sheet),
+  sprintf("<b>Default plan</b> for crt &gt; lps%s: if the inhibition wells decrease at each dose (%s) in at least %d cytokines, lps is set to na. otherwise nothing is proposed but the team needs to decide (i.e., do not ignore). low lps response also does not have a default plan, but this one the team can decide whether or not requires action.",
+          if (length(il_core)) " (and il10)" else "", paste(crt_doses, collapse = " &gt; "), ki))
 cat("<ul class='note'>", paste0("<li>", tolower(rules), "</li>", collapse = ""), "</ul>\n", sep = "")
 ```
